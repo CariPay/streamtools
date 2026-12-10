@@ -93,3 +93,24 @@ async def test_handler_failure_logs_type_and_id_but_not_message(canary, all_outp
     output = all_output()
     assert canary not in output
     assert RECEIPT_HANDLE not in output
+
+
+async def test_class_handler_assertion_is_not_logged_and_not_retried(canary, all_output):
+    calls = []
+
+    class ReportingHandler:
+        async def handle(self, msg):
+            calls.append(msg)
+            assert False, f"bad row in {msg}"
+
+    consumer = SQSConsumerLoop("reporting-queue", {})
+    loop_fn = consumer()(ReportingHandler.handle)
+    client = FakeSQSClient(body=canary)
+    with patch("streamtools.consumers.get_session", return_value=FakeSession(client)):
+        with pytest.raises(asyncio.CancelledError):
+            await loop_fn(ReportingHandler())
+
+    assert calls == [canary]
+    output = all_output()
+    assert "AssertionError" in output
+    assert canary not in output

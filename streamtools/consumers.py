@@ -14,7 +14,7 @@ from aiokafka import AIOKafkaConsumer
 import aio_pika
 import botocore.exceptions
 
-from .libs import log, log_error, TRACEBACK, clean_queue_label, get_free_port, \
+from .libs import log, clean_queue_label, get_free_port, \
                   check_queue_type, AsyncioQueue, ClassRouteTableDef
 from .libs import ENCODING, RMQ_USER, RMQ_PASS, RMQ_HOST, KAFKA_HOST
 
@@ -112,13 +112,12 @@ class ConsumerABC(ABC):
     async def call_decorated(self, func, msg, w_args, w_kwargs):
         self_obj = self.parse_decorated_args(func, w_args, w_kwargs)
         if self.in_class:
-            try:
-                assert self_obj == self.self_obj, \
-                    "'self/cls' argument not being consistently passed into class method"
-                await func(self_obj, msg)
-            except AssertionError as e:
-                error_msg = log_error(e, with_traceback=TRACEBACK)
-                await func(self.self_obj, msg)
+            # Check consistency outside the handler call: errors the handler raises
+            # (asserts included) can quote the message and must reach the caller unlogged.
+            if self_obj != self.self_obj:
+                log.error("'self/cls' argument not being consistently passed into class method")
+                self_obj = self.self_obj
+            await func(self_obj, msg)
         else:
             await func(msg)
 

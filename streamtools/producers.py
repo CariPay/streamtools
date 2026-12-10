@@ -150,8 +150,8 @@ class HTTPProducer(ProducerABC):
                 resp = response
                 if resp.status != 202:
                     # The response text can echo the request payload: log its size only.
-                    resp_text = await resp.text()
-                    log.info(f"Response: ({resp.status}) {len(resp_text)} chars")
+                    resp_body = await resp.text()
+                    log.info(f"Response: ({resp.status}) {len(resp_body)} chars")
         return response
 
     async def send(
@@ -211,9 +211,8 @@ class SQSProducer(ProducerABC):
             response = self.queue.send_message(**params)
 
             # The response is not a resource, but gives you a message ID and MD5
-            msgId, md5 = response.get("MessageId"), response.get("MD5OfMessageBody")
+            msgId = response.get("MessageId")
             log.debug(f"SQS MessageId created on '{self.queue_label}': {msgId}")
-            log.debug(f"SQS MD5 created: {md5}")
             return True, response
         except Exception as e:
             # botocore validation errors can quote MessageBody: log the type only.
