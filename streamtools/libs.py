@@ -4,11 +4,12 @@ import logging
 import os
 import re
 import socket
+import traceback
 from typing import Any
 
 from aiohttp import web
 
-log = logging.getLogger()
+log = logging.getLogger("streamtools")
 
 ENCODING = os.environ.get("ENCODING", "utf-8")
 
@@ -24,9 +25,10 @@ RMQ_HOST = os.environ.get("RMQ_HOST", IP)
 HTTP_HOST = os.environ.get("HTTP_HOST", f"{IP}:3000")  # includes port for HTTP
 KAFKA_HOST = os.environ.get("KAFKA_HOST", f"{IP}:9092")  # includes port for Kafka
 
-TRACEBACK = bool(os.environ.get('TRACEBACK', True))
+TRACEBACK = os.environ.get('TRACEBACK', 'true').strip().lower() not in ('false', '0', 'no', 'off', '')
 
 def log_error(error, with_traceback=TRACEBACK):
+    # Logs the exception message: only pass errors that carry no message payloads.
     if not with_traceback:
         log.error(f"{type(error).__name__}: {error}")
     else:

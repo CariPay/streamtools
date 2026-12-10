@@ -157,3 +157,23 @@ if __name__ == '__main__':
     )
     app.run()
 ```
+
+---
+
+## Logging
+
+streamtools logs to the `streamtools` logger, not the root logger, so an app can set its level on its own (for example `logging.getLogger("streamtools").setLevel(logging.WARNING)`). Records still propagate to the root logger's handlers.
+
+streamtools logs queue names, message IDs, status codes, sizes and exception type names. It never logs message bodies, receipt handles, response text, exception messages from data paths, or credentials. Keep to that rule when changing the library: the tests in `tests/` send a canary message through each path and fail if it appears in any log record or on stdout/stderr.
+
+Set `TRACEBACK=false` (or `0`, `no`, `off`) to have `log_error` log `Type: message` instead of a full traceback.
+
+# Development
+
+Run the tests with the `test` extra installed:
+
+```
+uv venv .venv
+uv pip install -p .venv -e '.[test]'
+.venv/bin/pytest
+```
