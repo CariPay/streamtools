@@ -1,10 +1,8 @@
 import aiohttp
 import asyncio
 import json
-import logging
 import os
 import time
-import traceback
 from abc import ABC, abstractmethod
 
 from aiokafka import AIOKafkaProducer as ProducerFromKafka
@@ -100,9 +98,8 @@ class KafkaProducer(ProducerABC):
             return True
 
         except Exception as e:
-            log.error("Failed to send: ")
-            log.error(e)
-            traceback.print_exc()
+            # Serialization errors can quote the message: log the type only.
+            log.error(f"Kafka send on topic '{self.topic}' failed: {type(e).__name__}")
 
             return None
 
@@ -152,8 +149,9 @@ class HTTPProducer(ProducerABC):
             async with send_request(url, data=msg, headers=headers) as response:
                 resp = response
                 if resp.status != 202:
-                    resp_text = await resp.text()
-                    log.info(f"Response: ({resp.status}) {resp_text}")
+                    # The response text can echo the request payload: log its size only.
+                    resp_body = await resp.text()
+                    log.info(f"Response: ({resp.status}) {len(resp_body)} chars")
         return response
 
     async def send(
@@ -197,7 +195,6 @@ class SQSProducer(ProducerABC):
 
     def __init__(self, queue_name, queues_labels={}, **kwargs):
         super().__init__(queue_name, queues_labels, **kwargs)
-        print("HERE:", self.queue_label)
         self.queue = self.sqs.get_queue_by_name(QueueName=self.queue_label)
         self.producer = None
 
@@ -214,12 +211,12 @@ class SQSProducer(ProducerABC):
             response = self.queue.send_message(**params)
 
             # The response is not a resource, but gives you a message ID and MD5
-            msgId, md5 = response.get("MessageId"), response.get("MD5OfMessageBody")
-            print(f"MessageId created: {msgId}")
-            print(f"MD5 created: {md5}")
+            msgId = response.get("MessageId")
+            log.debug(f"SQS MessageId created on '{self.queue_label}': {msgId}")
             return True, response
         except Exception as e:
-            print(f"SQS Send failed: {str(e)}")
+            # botocore validation errors can quote MessageBody: log the type only.
+            log.error(f"SQS send on '{self.queue_label}' failed: {type(e).__name__}")
             return False, None
 
 

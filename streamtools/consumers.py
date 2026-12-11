@@ -2,12 +2,10 @@ import asyncio
 from functools import wraps
 import inspect
 import json
-import logging
 import os
 import socket
 import sys
 import time
-import traceback
 from abc import ABC, abstractmethod
 
 from aiohttp import web
@@ -16,7 +14,7 @@ from aiokafka import AIOKafkaConsumer
 import aio_pika
 import botocore.exceptions
 
-from .libs import log, log_error, TRACEBACK, clean_queue_label, get_free_port, \
+from .libs import log, clean_queue_label, get_free_port, \
                   check_queue_type, AsyncioQueue, ClassRouteTableDef
 from .libs import ENCODING, RMQ_USER, RMQ_PASS, RMQ_HOST, KAFKA_HOST
 
@@ -114,13 +112,12 @@ class ConsumerABC(ABC):
     async def call_decorated(self, func, msg, w_args, w_kwargs):
         self_obj = self.parse_decorated_args(func, w_args, w_kwargs)
         if self.in_class:
-            try:
-                assert self_obj == self.self_obj, \
-                    "'self/cls' argument not being consistently passed into class method"
-                await func(self_obj, msg)
-            except AssertionError as e:
-                error_msg = log_error(e, with_traceback=TRACEBACK)
-                await func(self.self_obj, msg)
+            # Check consistency outside the handler call: errors the handler raises
+            # (asserts included) can quote the message and must reach the caller unlogged.
+            if self_obj != self.self_obj:
+                log.error("'self/cls' argument not being consistently passed into class method")
+                self_obj = self.self_obj
+            await func(self_obj, msg)
         else:
             await func(msg)
 
@@ -238,8 +235,8 @@ class SQSConsumerLoop(ConsumerABC):
                 Message processing loop decorator to be added to `start` task.
                 """
                 session = get_session()
-                print('SQS Region: {0}'.format(AWS_REGION_NAME))
-                print('SQS_ENDPOINT_URL: {0}'.format(SQS_ENDPOINT_URL))
+                log.info(f"SQS Region: {AWS_REGION_NAME}")
+                log.info(f"SQS_ENDPOINT_URL: {SQS_ENDPOINT_URL}")
                 local_args = { "endpoint_url": SQS_ENDPOINT_URL } if SQS_ENDPOINT_URL else {}
                 async with session.create_client('sqs', region_name=AWS_REGION_NAME, **local_args) as client:
                     try:
@@ -247,33 +244,40 @@ class SQSConsumerLoop(ConsumerABC):
                     except botocore.exceptions.ClientError as err:
                         if err.response['Error']['Code'] == \
                                 'AWS.SimpleQueueService.NonExistentQueue':
-                            print("Queue {0} does not exist".format(self.queue_label))
+                            log.error(f"Queue {self.queue_label} does not exist")
                             sys.exit(1)
                         else:
                             raise
 
                     queue_url = response['QueueUrl']
                     while True:
+                        # Log identifiers and exception types only: message bodies,
+                        # receipt handles and exception text can carry customer content.
                         try:
                             response = await client.receive_message(
                                 QueueUrl=queue_url,
                                 WaitTimeSeconds=2,
                             )
-
-                            if 'Messages' in response:
-                                for msg in response['Messages']:
-                                    log.info(f"SQS message received: {msg}")
-                                    msg_body = msg.get('Body')
-                                    log.info(f"Message body: {msg_body}")
-                                    # Decorated function 'func' comes in here
-                                    await self.call_decorated(func, msg_body, w_args, w_kwargs)
-
-                                    await client.delete_message(
-                                        QueueUrl=queue_url,
-                                        ReceiptHandle=msg['ReceiptHandle']
-                                    )
                         except Exception as e:
-                            pass
+                            log.error(f"SQS receive failed on '{self.queue_label}': "
+                                      f"{type(e).__name__}")
+                            await asyncio.sleep(1)
+                            continue
+
+                        for msg in response.get('Messages', []):
+                            msg_id = msg.get('MessageId')
+                            log.info(f"SQS message received on '{self.queue_label}': {msg_id}")
+                            try:
+                                # Decorated function 'func' comes in here
+                                await self.call_decorated(func, msg.get('Body'), w_args, w_kwargs)
+
+                                await client.delete_message(
+                                    QueueUrl=queue_url,
+                                    ReceiptHandle=msg['ReceiptHandle']
+                                )
+                            except Exception as e:
+                                log.error(f"SQS message {msg_id} on '{self.queue_label}' "
+                                          f"failed: {type(e).__name__}")
 
             return wrapped
         return wrapper
@@ -299,18 +303,19 @@ class RMQIOConsumerLoop(ConsumerABC):
             tries += 1
             try:
                 rmq_url = f"amqp://{RMQ_USER}:{RMQ_PASS}@{self.host}/"
-                log.info(f"Connecting to RabbitMQ host at: {rmq_url}")
+                # The URL holds the credentials, and connection errors can quote it:
+                # log the host and exception type only.
+                log.info(f"Connecting to RabbitMQ host at: {self.host}")
                 self.connection = self.queue_ref = \
                     await aio_pika.connect_robust(rmq_url, loop=self.loop)
-                log.info(f"Successfully connected! {self} {rmq_url}")
+                log.info(f"Successfully connected! {self} {self.host}")
                 tries = MAX_TRIES
             except ConnectionError as e:
-                log.error(e)
+                log.error(f"RabbitMQ connect to {self.host} failed: {type(e).__name__}")
                 time.sleep(SLEEP)
                 log.info(f"Retrying connect... ({tries} of {MAX_TRIES})")
             except Exception as e:
-                log.error(e)
-                traceback.print_exc()
+                log.error(f"RabbitMQ connect to {self.host} failed: {type(e).__name__}")
                 tries = MAX_TRIES
 
         self.a_init_ran = True
